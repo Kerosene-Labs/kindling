@@ -2,15 +2,56 @@
 
 *The fuel that'll ignite your application.*
 
-A programmable TLS HTTP/1.1 server written with no dependencies.
+A programmable TLS HTTP/1.1 server with no runtime dependencies.
 
 ## Key Features
 
 * SSL/TLS only (using `SSLServerSocket`)
 * No magic with visible control flow
 * Light weight
-* No Dependencies
+* No runtime dependencies
 * Virtual Threads
+
+## Maven
+
+Build with a JDK 21 installation and Maven using `mvn clean verify`. The Maven build shares the Espresso source tree. The library jar includes the MIT license and omits the example Main class. JUnit is used only for tests.
+
+To use Kindling, add the repository and dependency to your project.
+
+```xml
+<repositories>
+    <repository>
+        <id>github</id>
+        <url>https://maven.pkg.github.com/kerosene-labs/kindling</url>
+        <snapshots><enabled>false</enabled></snapshots>
+    </repository>
+</repositories>
+<dependencies>
+    <dependency>
+        <groupId>io.kerosenelabs</groupId>
+        <artifactId>kindling</artifactId>
+        <version>0.5.0</version>
+    </dependency>
+</dependencies>
+```
+
+[Configure GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry) for the server ID `github` using a token with package read access. Keep credentials outside the project. To build without registry credentials, check out the matching tag and run `mvn clean install` locally. The Java package remains `com.kerosenelabs.kindling`.
+
+Maintainers publish by pushing a version tag matching the POM, such as `v0.5.0`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
+
+## Using a caller-owned TLS socket
+
+Install handlers before serving. Given a configured `SSLContext context`, the caller can choose the binding and TLS settings without changing JVM properties.
+
+```java
+try (var listener = (SSLServerSocket) context.getServerSocketFactory()
+        .createServerSocket(0, 10, InetAddress.getLoopbackAddress())) {
+    System.out.println(listener.getLocalPort());
+    KindlingServer.getInstance().serve(listener);
+}
+```
+
+The call blocks. Close the listener from another thread to stop accepting connections. Workers already handling requests may finish later. Other accept failures propagate as IOException. The existing port and keystore overload remains available.
 
 ## Example
 
