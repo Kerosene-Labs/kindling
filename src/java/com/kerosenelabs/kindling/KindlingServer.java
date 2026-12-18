@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
+import java.net.SocketException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -93,10 +94,7 @@ public class KindlingServer {
         Thread thread = Thread.ofVirtual().name("k-https").start(() -> {
             SSLServerSocketFactory socketFactory = (SSLServerSocketFactory) SSLServerSocketFactory.getDefault();
             try (SSLServerSocket socket = (SSLServerSocket) socketFactory.createServerSocket(port)) {
-                while (true) {
-                    SSLSocket sslSocket = (SSLSocket) socket.accept();
-                    dispatchWorker(sslSocket);
-                }
+                serve(socket);
             } catch (Exception e) {
                 threadException.set(e);
             }
@@ -114,6 +112,26 @@ public class KindlingServer {
 
         if (threadException.get() != null) {
             throw new KindlingException(threadException.get());
+        }
+    }
+
+    /**
+     * Accept connections until the caller closes its bound TLS listener.
+     * This method blocks the calling thread and does not change JVM TLS settings.
+     * Closing the listener stops acceptance without waiting for current workers.
+     *
+     * @param listener bound TLS socket owned and closed by the caller
+     * @throws IOException if accepting a connection fails while the listener is open
+     */
+    public void serve(SSLServerSocket listener) throws IOException {
+        while (!listener.isClosed()) {
+            try {
+                dispatchWorker((SSLSocket) listener.accept());
+            } catch (SocketException e) {
+                if (!listener.isClosed()) {
+                    throw e;
+                }
+            }
         }
     }
 
