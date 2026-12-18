@@ -30,14 +30,14 @@ To use Kindling, add the repository and dependency to your project.
     <dependency>
         <groupId>io.kerosenelabs</groupId>
         <artifactId>kindling</artifactId>
-        <version>0.5.0</version>
+        <version>0.5.1</version>
     </dependency>
 </dependencies>
 ```
 
 [Configure GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry) for the server ID `github` using a token with package read access. Keep credentials outside the project. To build without registry credentials, check out the matching tag and run `mvn clean install` locally. The Java package remains `com.kerosenelabs.kindling`.
 
-Maintainers publish by pushing a version tag matching the POM, such as `v0.5.0`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
+Maintainers publish by pushing a version tag matching the POM, such as `v0.5.1`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
 
 ## Using a caller-owned TLS socket
 
@@ -52,6 +52,10 @@ try (var listener = (SSLServerSocket) context.getServerSocketFactory()
 ```
 
 The call blocks. Close the listener from another thread to stop accepting connections. Workers already handling requests may finish later. Other accept failures propagate as IOException. The existing port and keystore overload remains available.
+
+## Reading query values
+
+`getResource()` preserves the raw request target. `getPath()` stops at the first question mark. The existing `getQueryParmeters()` accessor returns UTF-8 form-decoded values. A bare key or an empty value maps to an empty string. Empty pairs are skipped and the last value wins for repeated keys. Use the raw target when duplicates or the distinction between `?key` and `?key=` matter. Malformed percent escapes return HTTP 400 before handler dispatch.
 
 ## Example
 

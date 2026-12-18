@@ -172,6 +172,8 @@ public class KindlingServer {
                             }
                         }
                     }
+                } catch (HttpRequest.InvalidQuery e) {
+                    response = new HttpResponse.Builder().status(HttpStatus.BAD_REQUEST).content("Bad Request").build();
                 } catch (KindlingException e) {
                     response = defaultInternalServerErrorResponse(e);
                 }

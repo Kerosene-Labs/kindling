@@ -2,8 +2,8 @@ package com.kerosenelabs.kindling;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -39,8 +39,9 @@ public class HttpRequest {
         httpMethod = httpRequestLine.getHttpMethod();
         resource = httpRequestLine.getResource();
         protocolVersion = httpRequestLine.getProtocol();
-        path = resource.split("\\?")[0];
-        queryParameters = parseQueryParameters(resource);
+        int question = resource.indexOf('?');
+        path = question < 0 ? resource : resource.substring(0, question);
+        queryParameters = question < 0 ? new HashMap<>() : parseQueryParameters(resource.substring(question + 1));
 
         // do headers
         headers = parseHttpHeaders(messageHead);
@@ -150,36 +151,27 @@ public class HttpRequest {
         return new HttpRequestHead(HttpMethod.valueOf(splitRequestLine[0]), splitRequestLine[1], splitRequestLine[2]);
     }
 
-    /**
-     * Parses the query parameters out of the given resource as a map.
-     * 
-     * @param resource Resource string (ex: /registry?q=lombok)
-     * @return
-     * @throws KindlingException
-     */
-    private static HashMap<String, String> parseQueryParameters(String resource) throws KindlingException {
-        HashMap<String, String> params = new HashMap<>();
-
-        // split our resource, ensure we were given query params
-        String[] splitResource = resource.split("\\?");
-        if (splitResource.length == 1) {
-            return params;
-        } else if (splitResource.length > 2) {
-            throw new KindlingException("Malformed query parameters, multiple '?' separators");
+    static final class InvalidQuery extends KindlingException {
+        InvalidQuery() {
+            super("Malformed query encoding");
         }
+    }
 
-        // split again, this time by param separators
-        String[] separatedParams = splitResource[1].split("\\&");
-
-        // iterate over the split params, this time splitting by key/value pair and
-        // decoding the keys and values
-        for (String keyValuePair : separatedParams) {
-            String[] splitKeyValuePair = keyValuePair.split("\\=");
+    private static HashMap<String, String> parseQueryParameters(String query) throws InvalidQuery {
+        HashMap<String, String> params = new HashMap<>();
+        for (String pair : query.split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            // Split before decoding. Values can contain literal '=' and '?' characters.
+            int equals = pair.indexOf('=');
+            String key = equals < 0 ? pair : pair.substring(0, equals);
+            String value = equals < 0 ? "" : pair.substring(equals + 1);
             try {
-                params.put(URLDecoder.decode(splitKeyValuePair[0], "UTF8"),
-                        URLDecoder.decode(splitKeyValuePair[1], "UTF8"));
-            } catch (UnsupportedEncodingException e) {
-                throw new KindlingException(e);
+                params.put(URLDecoder.decode(key, StandardCharsets.UTF_8),
+                        URLDecoder.decode(value, StandardCharsets.UTF_8));
+            } catch (IllegalArgumentException e) {
+                throw new InvalidQuery();
             }
         }
         return params;
