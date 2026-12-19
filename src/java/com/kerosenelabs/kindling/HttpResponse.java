@@ -8,7 +8,8 @@ import com.kerosenelabs.kindling.constant.MimeType;
 
 /**
  * One response. Each response closes its connection after it is written. The head is ASCII and the body is UTF-8, and
- * Content-Length counts the UTF-8 bytes. A 204 response has neither Content-Type nor a body.
+ * Content-Length counts the UTF-8 bytes. Text types set through the builder declare that encoding. A 204 response has
+ * neither Content-Type nor a body. A redirect requires a Location header.
  */
 public class HttpResponse {
     private final HttpStatus httpStatus;
@@ -22,6 +23,11 @@ public class HttpResponse {
         for (var entry : headers.entrySet()) {
             requireHeaderText(entry.getKey());
             requireHeaderText(entry.getValue());
+        }
+
+        if (httpStatus.isRedirect() && headers.entrySet().stream()
+                .noneMatch(entry -> entry.getKey().equalsIgnoreCase("location") && !entry.getValue().isBlank())) {
+            throw new IllegalArgumentException("A redirect requires a Location header");
         }
 
         boolean manualType = headers.keySet().stream().anyMatch(key -> key.equalsIgnoreCase("content-type"));
@@ -39,16 +45,22 @@ public class HttpResponse {
         } else {
             this.body = builder.content == null ? null : builder.content.getBytes(StandardCharsets.UTF_8);
             headers.put("Content-Length", Integer.toString(body == null ? 0 : body.length));
-            String type = builder.contentType != null ? builder.contentType.getMimeType()
+            String type = builder.contentType != null ? declared(builder.contentType)
                     : manualType ? builder.headers.entrySet().stream()
                             .filter(entry -> entry.getKey().equalsIgnoreCase("content-type"))
                             .findFirst().orElseThrow().getValue()
-                    : MimeType.TEXT_PLAIN.getMimeType();
+                    : declared(MimeType.TEXT_PLAIN);
             headers.put("Content-Type", type);
         }
         if (headers.keySet().stream().noneMatch(key -> key.equalsIgnoreCase("connection"))) {
             headers.put("Connection", "close");
         }
+    }
+
+    /** Text without a charset is decoded differently by different clients. JSON and XML define their own default. */
+    private static String declared(MimeType type) {
+        String name = type.getMimeType();
+        return name.startsWith("text/") ? name + "; charset=utf-8" : name;
     }
 
     private static void requireHeaderText(String text) {

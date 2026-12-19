@@ -4,6 +4,11 @@ public enum HttpStatus {
     OK(200, "OK"),
     CREATED(201, "Created"),
     NO_CONTENT(204, "No Content"),
+    MOVED_PERMANENTLY(301, "Moved Permanently"),
+    FOUND(302, "Found"),
+    SEE_OTHER(303, "See Other"),
+    TEMPORARY_REDIRECT(307, "Temporary Redirect"),
+    PERMANENT_REDIRECT(308, "Permanent Redirect"),
     BAD_REQUEST(400, "Bad Request"),
     UNAUTHORIZED(401, "Unauthorized"),
     FORBIDDEN(403, "Forbidden"),
@@ -37,6 +42,13 @@ public enum HttpStatus {
      */
     public int getNumber() {
         return number;
+    }
+
+    /**
+     * Whether this status sends the client to the URL in the Location header.
+     */
+    public boolean isRedirect() {
+        return number >= 300 && number < 400;
     }
 
     /**

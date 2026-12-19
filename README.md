@@ -30,14 +30,14 @@ To use Kindling, add the repository and dependency to your project.
     <dependency>
         <groupId>io.kerosenelabs</groupId>
         <artifactId>kindling</artifactId>
-        <version>0.7.0</version>
+        <version>0.8.0</version>
     </dependency>
 </dependencies>
 ```
 
 [Configure GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry) for the server ID `github` using a token with package read access. Keep credentials outside the project. To build without registry credentials, check out the matching tag and run `mvn clean install` locally. The Java package remains `com.kerosenelabs.kindling`.
 
-Maintainers publish by pushing a version tag matching the POM, such as `v0.7.0`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
+Maintainers publish by pushing a version tag matching the POM, such as `v0.8.0`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
 
 ## Using a caller-owned TLS socket
 
@@ -60,6 +60,17 @@ Kindling parses `GET`, `POST`, `PUT`, `PATCH` and `DELETE`. Any other method, a 
 `getHeader(name)` ignores case. `getHeaders()` is keyed by lower-case name, and a repeated header other than `Content-Length` is joined with `, `. A silent client receives 408 after 10 seconds, including during the TLS handshake.
 
 Every response closes its connection. `HttpResponse.Builder` writes a 204 without a body, Content-Type or Content-Length. Header names and values may not contain line breaks or non-ASCII characters.
+
+## Sending redirects and text
+
+Set a redirect status (`MOVED_PERMANENTLY`, `FOUND`, `SEE_OTHER`, `TEMPORARY_REDIRECT` or `PERMANENT_REDIRECT`) and a `Location` header. Building a redirect without one throws `IllegalArgumentException`. Kindling sends the location as written. Validate a destination that comes from a request before using it.
+
+```java
+var headers = new HashMap<>(Map.of("Location", "/home"));
+return new HttpResponse.Builder().status(HttpStatus.SEE_OTHER).headers(headers).build();
+```
+
+Bodies are always UTF-8, so `contentType` adds `; charset=utf-8` to `text/` types, including the default `text/plain`. For any other type or parameter, set a `Content-Type` header and leave `contentType` unset. That value is sent unchanged.
 
 ## Reading query values
 
