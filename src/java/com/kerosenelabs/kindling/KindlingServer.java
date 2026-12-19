@@ -2,14 +2,13 @@ package com.kerosenelabs.kindling;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.SocketException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -19,6 +18,8 @@ import javax.net.ssl.SSLSocket;
 
 import com.kerosenelabs.kindling.constant.HttpStatus;
 import com.kerosenelabs.kindling.exception.KindlingException;
+import com.kerosenelabs.kindling.handler.ErrorHandler;
+import com.kerosenelabs.kindling.handler.ErrorHandler.ConnectionPhase;
 import com.kerosenelabs.kindling.handler.RequestHandler;
 
 /**
@@ -27,6 +28,8 @@ import com.kerosenelabs.kindling.handler.RequestHandler;
 public class KindlingServer {
     private static KindlingServer instance = null;
     private List<RequestHandler> requestHandlers = new ArrayList<>();
+    private volatile ErrorHandler errorHandler = new ErrorHandler() {
+    };
     private WorkerThreadNameGenerator workerThreadNameGenerator = new WorkerThreadNameGenerator() {
         @Override
         public String generate() {
@@ -59,6 +62,16 @@ public class KindlingServer {
                 | NoSuchMethodException | SecurityException e) {
             throw new KindlingException(e);
         }
+    }
+
+    /**
+     * Replace the {@link ErrorHandler}, which reports malformed requests, failed
+     * request handlers and broken connections.
+     *
+     * @param errorHandler handler used for every later failure
+     */
+    public void setErrorHandler(ErrorHandler errorHandler) {
+        this.errorHandler = Objects.requireNonNull(errorHandler);
     }
 
     /**
@@ -135,12 +148,6 @@ public class KindlingServer {
         }
     }
 
-    private HttpResponse defaultInternalServerErrorResponse(Throwable t) {
-        t.printStackTrace();
-        return new HttpResponse.Builder().status(HttpStatus.INTERNAL_SERVER_ERROR).content("Internal Server Error")
-                .build();
-    }
-
     /**
      * Dispatch a worker to handle a particular request
      * 
@@ -149,46 +156,59 @@ public class KindlingServer {
     private void dispatchWorker(SSLSocket sslSocket) {
         String workerThreadName = workerThreadNameGenerator.generate();
         Thread.ofVirtual().name(workerThreadName).start(() -> {
-            try (
-                    InputStream inputStream = sslSocket.getInputStream();
-                    InputStreamReader inputStreamReader = new InputStreamReader(inputStream);
-                    BufferedReader bufferedReader = new BufferedReader(inputStreamReader);
-                    OutputStream outputStream = sslSocket.getOutputStream();) {
-                HttpResponse response = null;
-
-                // parse our http request
-                try {
-                    HttpRequest httpRequest = new HttpRequest(bufferedReader);
-
-                    // iterate over request handlers, finding one that can take this request.
-                    // note: we catch all exceptions here during the handle() so that way we can
-                    // pass the error handling to the request handler.
-                    for (RequestHandler requestHandler : requestHandlers) {
-                        if (requestHandler.accepts(httpRequest)) {
-                            try {
-                                response = requestHandler.handle(httpRequest);
-                            } catch (Exception e) {
-                                response = requestHandler.handleError(e);
-                            }
-                        }
-                    }
-                } catch (HttpRequest.InvalidQuery e) {
-                    response = new HttpResponse.Builder().status(HttpStatus.BAD_REQUEST).content("Bad Request").build();
-                } catch (KindlingException e) {
-                    response = defaultInternalServerErrorResponse(e);
+            ConnectionPhase phase = ConnectionPhase.HANDSHAKE;
+            try (sslSocket) {
+                sslSocket.startHandshake();
+                phase = ConnectionPhase.READ;
+                HttpResponse response = respond(new BufferedReader(new InputStreamReader(sslSocket.getInputStream())));
+                if (response != null) {
+                    phase = ConnectionPhase.WRITE;
+                    sslSocket.getOutputStream().write(response.toString().getBytes());
                 }
-
-                // if there were no request handlers
-                if (response == null) {
-                    response = new HttpResponse.Builder().status(HttpStatus.NOT_FOUND).content("Not Found").build();
-                }
-
-                // write our response
-                outputStream.write(response.toString().getBytes());
-
             } catch (IOException e) {
-                throw new RuntimeException(e);
+                errorHandler.onConnectionFailure(phase, e);
             }
         });
+    }
+
+    /**
+     * Read one request and produce its response.
+     *
+     * @return the response, or null if the error handler chose not to send one
+     * @throws IOException if the request cannot be read from the connection
+     */
+    private HttpResponse respond(BufferedReader reader) throws IOException {
+        HttpRequest httpRequest;
+        try {
+            httpRequest = new HttpRequest(reader);
+        } catch (KindlingException | RuntimeException e) {
+            if (e.getCause() instanceof IOException io) {
+                throw io;
+            }
+            return errorHandler.onMalformedRequest(e);
+        }
+
+        try {
+            HttpResponse response = null;
+            // iterate over request handlers, finding one that can take this request.
+            // note: we catch all exceptions here during the handle() so that way we can
+            // pass the error handling to the request handler.
+            for (RequestHandler requestHandler : requestHandlers) {
+                if (requestHandler.accepts(httpRequest)) {
+                    try {
+                        response = requestHandler.handle(httpRequest);
+                    } catch (Exception e) {
+                        response = requestHandler.handleError(e);
+                    }
+                }
+            }
+            // if there were no request handlers
+            if (response == null) {
+                response = new HttpResponse.Builder().status(HttpStatus.NOT_FOUND).content("Not Found").build();
+            }
+            return response;
+        } catch (Throwable e) {
+            return errorHandler.onHandlerFailure(httpRequest, e);
+        }
     }
 }

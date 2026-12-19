@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.kerosenelabs</groupId>
     <artifactId>kindling</artifactId>
-    <version>0.5.1</version>
+    <version>0.6.0</version>
     <name>Kindling</name>
     <description>A programmable TLS HTTP/1.1 server for Java 21.</description>
     <url>https://github.com/Kerosene-Labs/kindling</url>

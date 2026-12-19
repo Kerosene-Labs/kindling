@@ -1,6 +1,7 @@
 package com.kerosenelabs.kindling;
 
 import java.io.BufferedReader;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -129,7 +130,11 @@ public class HttpRequest {
     private static List<String> readRawMessageHead(BufferedReader bufferedReader) throws IOException {
         List<String> messageHead = new ArrayList<>();
         String line;
-        while (!(line = bufferedReader.readLine()).equals("\r\n\r\n")) {
+        while (true) {
+            line = bufferedReader.readLine();
+            if (line == null) {
+                throw new EOFException("Connection closed before the end of the message head");
+            }
             messageHead.add(line);
             if (line.isEmpty()) {
                 break;

@@ -66,7 +66,7 @@ class ListenerTest {
         serving.get(5, TimeUnit.SECONDS);
     }
 
-    private static SSLContext testContext(Path directory) throws Exception {
+    static SSLContext testContext(Path directory) throws Exception {
         var store = directory.resolve("listener.p12");
         var keytool = Path.of(System.getProperty("java.home"), "bin", "keytool");
         var password = UUID.randomUUID().toString();
