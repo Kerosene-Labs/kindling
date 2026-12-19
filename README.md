@@ -30,14 +30,14 @@ To use Kindling, add the repository and dependency to your project.
     <dependency>
         <groupId>io.kerosenelabs</groupId>
         <artifactId>kindling</artifactId>
-        <version>0.6.0</version>
+        <version>0.7.0</version>
     </dependency>
 </dependencies>
 ```
 
 [Configure GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-apache-maven-registry) for the server ID `github` using a token with package read access. Keep credentials outside the project. To build without registry credentials, check out the matching tag and run `mvn clean install` locally. The Java package remains `com.kerosenelabs.kindling`.
 
-Maintainers publish by pushing a version tag matching the POM, such as `v0.6.0`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
+Maintainers publish by pushing a version tag matching the POM, such as `v0.7.0`. The Maven workflow tests and analyzes the tagged revision before deploying to GitHub Packages. Pull requests only run verification.
 
 ## Using a caller-owned TLS socket
 
@@ -52,6 +52,14 @@ try (var listener = (SSLServerSocket) context.getServerSocketFactory()
 ```
 
 The call blocks. Close the listener from another thread to stop accepting connections. Workers already handling requests may finish later. Other accept failures propagate as IOException. The existing port and keystore overload remains available.
+
+## Reading request bodies and methods
+
+Kindling parses `GET`, `POST`, `PUT`, `PATCH` and `DELETE`. Any other method, a `Transfer-Encoding` header, or an HTTP version other than 1.0 or 1.1 is refused before a handler runs. `POST`, `PUT` and `PATCH` must declare a `Content-Length`, or they receive 411. A declared body over 1 MiB receives 413 before any body byte is read. `getContent()` returns the body decoded as strict UTF-8, or null when there is none. Invalid UTF-8 receives 400. The body is read by byte count, so a multibyte character split across reads arrives intact.
+
+`getHeader(name)` ignores case. `getHeaders()` is keyed by lower-case name, and a repeated header other than `Content-Length` is joined with `, `. A silent client receives 408 after 10 seconds, including during the TLS handshake.
+
+Every response closes its connection. `HttpResponse.Builder` writes a 204 without a body, Content-Type or Content-Length. Header names and values may not contain line breaks or non-ASCII characters.
 
 ## Reading query values
 
@@ -72,7 +80,7 @@ server.setErrorHandler(new ErrorHandler() {
 
 | Method | Called when | Default |
 | --- | --- | --- |
-| `onMalformedRequest` | The request cannot be parsed, including an unsupported method or a malformed query escape | Plain 400 |
+| `onMalformedRequest` | The request is refused before dispatch: unparseable, unsupported method (501), missing length (411), oversized body (413), slow read (408) or a malformed query escape | The status carried by `HttpRequest.Rejected`, with its description |
 | `onHandlerFailure` | `accepts` or `handleError` throws, or a handler throws an `Error` | Print the stack trace, plain 500 |
 | `onConnectionFailure` | The TLS handshake, request read or response write fails | Print the stack trace |
 

@@ -1,8 +1,8 @@
 package com.kerosenelabs.kindling;
 
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.SocketException;
 import java.nio.file.Path;
@@ -26,6 +26,8 @@ import com.kerosenelabs.kindling.handler.RequestHandler;
  * The HTTPS Server singleton
  */
 public class KindlingServer {
+    /** Longest wait for each read, including the TLS handshake. A silent client receives 408 after this long. */
+    static final int READ_TIMEOUT_MILLIS = 10_000;
     private static KindlingServer instance = null;
     private List<RequestHandler> requestHandlers = new ArrayList<>();
     private volatile ErrorHandler errorHandler = new ErrorHandler() {
@@ -158,12 +160,14 @@ public class KindlingServer {
         Thread.ofVirtual().name(workerThreadName).start(() -> {
             ConnectionPhase phase = ConnectionPhase.HANDSHAKE;
             try (sslSocket) {
+                sslSocket.setSoTimeout(READ_TIMEOUT_MILLIS);
                 sslSocket.startHandshake();
                 phase = ConnectionPhase.READ;
-                HttpResponse response = respond(new BufferedReader(new InputStreamReader(sslSocket.getInputStream())));
+                HttpResponse response = respond(sslSocket.getInputStream());
                 if (response != null) {
                     phase = ConnectionPhase.WRITE;
-                    sslSocket.getOutputStream().write(response.toString().getBytes());
+                    sslSocket.getOutputStream().write(response.toBytes());
+                    sslSocket.getOutputStream().flush();
                 }
             } catch (IOException e) {
                 errorHandler.onConnectionFailure(phase, e);
@@ -177,10 +181,10 @@ public class KindlingServer {
      * @return the response, or null if the error handler chose not to send one
      * @throws IOException if the request cannot be read from the connection
      */
-    private HttpResponse respond(BufferedReader reader) throws IOException {
+    private HttpResponse respond(InputStream input) throws IOException {
         HttpRequest httpRequest;
         try {
-            httpRequest = new HttpRequest(reader);
+            httpRequest = new HttpRequest(new BufferedInputStream(input));
         } catch (KindlingException | RuntimeException e) {
             if (e.getCause() instanceof IOException io) {
                 throw io;

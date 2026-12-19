@@ -198,7 +198,8 @@ class ErrorHandlerTest {
     @Test
     void defaultsAnswerWithoutAnInstalledHandler() throws Exception {
         serving(port -> {
-            assertTrue(send(context, port, "BREW / HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 400 "));
+            assertTrue(send(context, port, "BREW / HTTP/1.1\r\n\r\n").startsWith("HTTP/1.1 501 Not Implemented"));
+            assertTrue(send(context, port, "GET / HTTP/1.1\r\nContent-Length: many\r\n\r\n").startsWith("HTTP/1.1 400 Bad Request"));
             assertTrue(get(port, "/errors/accepts").startsWith("HTTP/1.1 500 "));
         });
         assertThrows(NullPointerException.class, () -> SERVER.setErrorHandler(null));

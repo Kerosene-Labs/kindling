@@ -1,59 +1,83 @@
 package com.kerosenelabs.kindling;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 
 import com.kerosenelabs.kindling.constant.HttpStatus;
 import com.kerosenelabs.kindling.constant.MimeType;
-import com.kerosenelabs.kindling.exception.KindlingException;
 
+/**
+ * One response. Each response closes its connection after it is written. The head is ASCII and the body is UTF-8, and
+ * Content-Length counts the UTF-8 bytes. A 204 response has neither Content-Type nor a body.
+ */
 public class HttpResponse {
-    private HttpStatus httpStatus;
-    private HashMap<String, String> headers = new HashMap<>();
-    private String content;
-    private MimeType contentType;
+    private final HttpStatus httpStatus;
+    private final HashMap<String, String> headers;
+    private final byte[] body;
 
     HttpResponse(Builder builder) {
+        if (builder.httpStatus == null) throw new IllegalStateException("Set a status before building a response");
         this.httpStatus = builder.httpStatus;
-        this.headers = builder.headers;
-        this.content = builder.content;
-        this.contentType = builder.contentType;
-
-        // implicitly calculate Content-Length
-        if (content != null) {
-            headers.put("Content-Length", Integer.toString(content.getBytes().length));
+        this.headers = new HashMap<>(builder.headers);
+        for (var entry : headers.entrySet()) {
+            requireHeaderText(entry.getKey());
+            requireHeaderText(entry.getValue());
         }
 
-        // check if the content-type header has already been set
-        for (String key : headers.keySet()) {
-            if (key.toLowerCase().equals("content-type") && this.contentType != null) {
-                throw new RuntimeException(
-                        "Programming error, you're trying to set the 'Content-Type' header manually AND set it through 'HttpResponse.Builder'");
+        boolean manualType = headers.keySet().stream().anyMatch(key -> key.equalsIgnoreCase("content-type"));
+        if (manualType && builder.contentType != null) {
+            throw new RuntimeException(
+                    "Programming error, you're trying to set the 'Content-Type' header manually AND set it through 'HttpResponse.Builder'");
+        }
+        headers.keySet().removeIf(key -> key.equalsIgnoreCase("content-length") || key.equalsIgnoreCase("content-type"));
+
+        if (httpStatus == HttpStatus.NO_CONTENT) {
+            if (builder.content != null || builder.contentType != null) {
+                throw new IllegalArgumentException("A 204 response has no body");
+            }
+            this.body = null;
+        } else {
+            this.body = builder.content == null ? null : builder.content.getBytes(StandardCharsets.UTF_8);
+            headers.put("Content-Length", Integer.toString(body == null ? 0 : body.length));
+            String type = builder.contentType != null ? builder.contentType.getMimeType()
+                    : manualType ? builder.headers.entrySet().stream()
+                            .filter(entry -> entry.getKey().equalsIgnoreCase("content-type"))
+                            .findFirst().orElseThrow().getValue()
+                    : MimeType.TEXT_PLAIN.getMimeType();
+            headers.put("Content-Type", type);
+        }
+        if (headers.keySet().stream().noneMatch(key -> key.equalsIgnoreCase("connection"))) {
+            headers.put("Connection", "close");
+        }
+    }
+
+    private static void requireHeaderText(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c != '\t' && (c < 0x20 || c > 0x7e)) {
+                throw new IllegalArgumentException("Header text must be printable ASCII without line breaks");
             }
         }
-        if (contentType == null) {
-            contentType = MimeType.TEXT_PLAIN;
+    }
+
+    /** The complete message: status line, headers, a blank line and the body. */
+    public byte[] toBytes() {
+        var head = new StringBuilder()
+                .append("HTTP/1.1 ").append(httpStatus.getNumber()).append(' ').append(httpStatus.getDescription()).append("\r\n");
+        for (var entry : headers.entrySet()) {
+            head.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
         }
-        headers.put("Content-Type", contentType.getMimeType());
+        head.append("\r\n");
+        byte[] headBytes = head.toString().getBytes(StandardCharsets.US_ASCII);
+        if (body == null) return headBytes;
+        byte[] message = new byte[headBytes.length + body.length];
+        System.arraycopy(headBytes, 0, message, 0, headBytes.length);
+        System.arraycopy(body, 0, message, headBytes.length, body.length);
+        return message;
     }
 
     public String toString() {
-        StringBuilder stringBuilder = new StringBuilder()
-                .append(String.format("HTTP/1.1 %s %s\r\n", httpStatus.getNumber(), httpStatus.getDescription()));
-
-        // iterate over each header, add it
-        for (HashMap.Entry<String, String> entry : headers.entrySet()) {
-            stringBuilder.append(String.format("%s: %s\r\n", entry.getKey(), entry.getValue()));
-        }
-
-        // add the separator
-        stringBuilder.append("\r\n");
-
-        // add the content
-        if (content != null) {
-            stringBuilder.append(content);
-        }
-
-        return stringBuilder.toString();
+        return new String(toBytes(), StandardCharsets.UTF_8);
     }
 
     public static class Builder {

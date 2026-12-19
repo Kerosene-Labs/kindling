@@ -1,24 +1,56 @@
 package com.kerosenelabs.kindling;
 
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map.Entry;
+import java.util.regex.Pattern;
 
 import com.kerosenelabs.kindling.constant.HttpMethod;
+import com.kerosenelabs.kindling.constant.HttpStatus;
 import com.kerosenelabs.kindling.dto.HttpRequestHead;
 import com.kerosenelabs.kindling.exception.KindlingException;
-import com.kerosenelabs.kindling.handler.RequestHandler;
 
 /**
- * A generic implementation of {@link RequestHandler}.
+ * One request read from a connection. The reader accepts the HTTP/1.1 subset Kindling serves: origin-form targets,
+ * a Content-Length body and no transfer codings. Anything else is refused with a {@link Rejected} carrying the
+ * response status, before any handler runs.
  */
 public class HttpRequest {
+    /** Largest request head, including the request line, the header lines and their line endings. */
+    public static final int MAX_HEAD_BYTES = 16 * 1024;
+    /** Largest request body. Larger declared lengths are refused before the body is read. */
+    public static final int MAX_BODY_BYTES = 1024 * 1024;
+
+    private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+    private static final Pattern LENGTH = Pattern.compile("[0-9]{1,10}");
+
+    /** A request refused before any handler ran. {@link #status()} is the response the client should receive. */
+    public static final class Rejected extends KindlingException {
+        private final HttpStatus status;
+
+        public Rejected(HttpStatus status, String message) {
+            super(message);
+            this.status = status;
+        }
+
+        public HttpStatus status() {
+            return status;
+        }
+    }
+
     private HttpMethod httpMethod;
     private String resource;
     private String path;
@@ -27,34 +59,32 @@ public class HttpRequest {
     private HashMap<String, String> headers;
     private String content;
 
-    public HttpRequest(BufferedReader bufferedReader) throws KindlingException {
-        List<String> messageHead;
+    /**
+     * Read one request. Header names are normalized to lower case. The body is decoded as strict UTF-8.
+     *
+     * @param input the connection; it is read up to the end of this request only
+     * @throws KindlingException a {@link Rejected} for a request the client should be told about, or a KindlingException
+     *                           whose cause is the I/O failure when the connection failed
+     */
+    public HttpRequest(InputStream input) throws KindlingException {
+        var in = input instanceof BufferedInputStream buffered ? buffered : new BufferedInputStream(input);
         try {
-            messageHead = readRawMessageHead(bufferedReader);
+            List<String> messageHead = readMessageHead(in);
+
+            HttpRequestHead httpRequestLine = parseRequestLine(messageHead.get(0));
+            httpMethod = httpRequestLine.getHttpMethod();
+            resource = httpRequestLine.getResource();
+            protocolVersion = httpRequestLine.getProtocol();
+            int question = resource.indexOf('?');
+            path = question < 0 ? resource : resource.substring(0, question);
+            queryParameters = question < 0 ? new HashMap<>() : parseQueryParameters(resource.substring(question + 1));
+
+            headers = parseHttpHeaders(messageHead);
+            content = readContent(in);
+        } catch (SocketTimeoutException timeout) {
+            throw new Rejected(HttpStatus.REQUEST_TIMEOUT, "Timed out while reading the request");
         } catch (IOException e) {
             throw new KindlingException(e);
-        }
-
-        // do http request line
-        HttpRequestHead httpRequestLine = parseRequestLine(messageHead);
-        httpMethod = httpRequestLine.getHttpMethod();
-        resource = httpRequestLine.getResource();
-        protocolVersion = httpRequestLine.getProtocol();
-        int question = resource.indexOf('?');
-        path = question < 0 ? resource : resource.substring(0, question);
-        queryParameters = question < 0 ? new HashMap<>() : parseQueryParameters(resource.substring(question + 1));
-
-        // do headers
-        headers = parseHttpHeaders(messageHead);
-
-        // do the content (if there's no content-length, we assume there's no body)
-        int contentLength = Integer.parseInt(headers.getOrDefault("Content-Length", "0"));
-        if (contentLength > 0) {
-            try {
-                content = parseContent(contentLength, bufferedReader);
-            } catch (IOException e) {
-                throw new KindlingException(e);
-            }
         }
     }
 
@@ -89,14 +119,31 @@ public class HttpRequest {
         return httpMethod;
     }
 
+    /**
+     * Get every header, keyed by lower-case name. A repeated header other than Content-Length is joined with ", ".
+     */
     public HashMap<String, String> getHeaders() {
         return headers;
+    }
+
+    /**
+     * Get one header by name, ignoring case.
+     *
+     * @return the value, or null when the request did not send the header
+     */
+    public String getHeader(String name) {
+        return headers.get(name.toLowerCase(Locale.ROOT));
     }
 
     public String getProtocolVersion() {
         return protocolVersion;
     }
 
+    /**
+     * Get the body decoded as UTF-8.
+     *
+     * @return the body, or null when the request has no body
+     */
     public String getContent() {
         return content;
     }
@@ -118,51 +165,67 @@ public class HttpRequest {
     }
 
     /**
-     * Read the raw HTTP Request message head as a list of Strings. The "HTTP
-     * Request Message
-     * Head" is known colloquially in this project as the literal text before the
-     * content separator.
-     * 
-     * @param bufferedReader Buffered reader from the socket
-     * @return Raw HTTP request message head as a list of Strings
-     * @throws IOException
+     * Read the message head one line at a time, up to the empty line that ends it. Lines end in LF; a CR before the LF
+     * is removed.
      */
-    private static List<String> readRawMessageHead(BufferedReader bufferedReader) throws IOException {
-        List<String> messageHead = new ArrayList<>();
-        String line;
+    private static List<String> readMessageHead(InputStream in) throws IOException, Rejected {
+        var lines = new ArrayList<String>();
+        int total = 0;
         while (true) {
-            line = bufferedReader.readLine();
-            if (line == null) {
-                throw new EOFException("Connection closed before the end of the message head");
+            var raw = new ByteArrayOutputStream();
+            while (true) {
+                int b = in.read();
+                if (b < 0) throw new EOFException("Connection closed before the end of the message head");
+                if (++total > MAX_HEAD_BYTES) {
+                    throw new Rejected(HttpStatus.REQUEST_HEADER_FIELDS_TOO_LARGE, "The request head is too large");
+                }
+                if (b == '\n') break;
+                raw.write(b);
             }
-            messageHead.add(line);
+            byte[] bytes = raw.toByteArray();
+            int length = bytes.length > 0 && bytes[bytes.length - 1] == '\r' ? bytes.length - 1 : bytes.length;
+            String line = new String(bytes, 0, length, StandardCharsets.ISO_8859_1);
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if ((c < 0x20 && c != '\t') || c == 0x7f) throw new Rejected(HttpStatus.BAD_REQUEST, "Control character in the request head");
+            }
             if (line.isEmpty()) {
-                break;
+                if (lines.isEmpty()) throw new Rejected(HttpStatus.BAD_REQUEST, "Missing request line");
+                return lines;
             }
+            lines.add(line);
         }
-        return messageHead;
     }
 
     /**
      * Parse the request line. An HTTP request line is always the first line in an
      * HTTP request message.
      * 
-     * @param messageHead
+     * @param requestLine the first line of the head
      * @return HttpRequestLine object
      */
-    private static HttpRequestHead parseRequestLine(List<String> messageHead) {
-        String requestLine = messageHead.get(0);
-        String[] splitRequestLine = requestLine.split(" ");
-        return new HttpRequestHead(HttpMethod.valueOf(splitRequestLine[0]), splitRequestLine[1], splitRequestLine[2]);
-    }
-
-    static final class InvalidQuery extends KindlingException {
-        InvalidQuery() {
-            super("Malformed query encoding");
+    private static HttpRequestHead parseRequestLine(String requestLine) throws Rejected {
+        String[] parts = requestLine.split(" ", -1);
+        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
+            throw new Rejected(HttpStatus.BAD_REQUEST, "Malformed request line");
         }
+        HttpMethod method = null;
+        for (HttpMethod candidate : HttpMethod.values()) {
+            if (candidate.name().equals(parts[0])) method = candidate;
+        }
+        if (method == null) {
+            if (!TOKEN.matcher(parts[0]).matches()) throw new Rejected(HttpStatus.BAD_REQUEST, "Malformed request method");
+            throw new Rejected(HttpStatus.NOT_IMPLEMENTED, "Unsupported request method");
+        }
+        if (!parts[2].equals("HTTP/1.1") && !parts[2].equals("HTTP/1.0")) {
+            if (parts[2].startsWith("HTTP/")) throw new Rejected(HttpStatus.HTTP_VERSION_NOT_SUPPORTED, "Unsupported HTTP version");
+            throw new Rejected(HttpStatus.BAD_REQUEST, "Malformed protocol version");
+        }
+        if (!parts[1].startsWith("/") || parts[1].indexOf('\t') >= 0) throw new Rejected(HttpStatus.BAD_REQUEST, "The request target must start with /");
+        return new HttpRequestHead(method, parts[1], parts[2]);
     }
 
-    private static HashMap<String, String> parseQueryParameters(String query) throws InvalidQuery {
+    private static HashMap<String, String> parseQueryParameters(String query) throws Rejected {
         HashMap<String, String> params = new HashMap<>();
         for (String pair : query.split("&")) {
             if (pair.isEmpty()) {
@@ -176,70 +239,70 @@ public class HttpRequest {
                 params.put(URLDecoder.decode(key, StandardCharsets.UTF_8),
                         URLDecoder.decode(value, StandardCharsets.UTF_8));
             } catch (IllegalArgumentException e) {
-                throw new InvalidQuery();
+                throw new Rejected(HttpStatus.BAD_REQUEST, "Malformed query encoding");
             }
         }
         return params;
     }
 
     /**
-     * Parse HTTP headers from the message head
-     * 
-     * @param messageHead
-     * @return List of ImmutableHttpHeader(s)
+     * Parse the header lines. Names are case-insensitive and must be tokens; obsolete line folding is refused.
+     * Conflicting Content-Length values and any Transfer-Encoding are refused.
      */
-    private static HashMap<String, String> parseHttpHeaders(List<String> messageHead) {
+    private static HashMap<String, String> parseHttpHeaders(List<String> messageHead) throws Rejected {
         HashMap<String, String> headers = new HashMap<>();
-
-        // note: n=1 here because we are only parsing headers
-        int n = 1;
-        for (n = 1; n < messageHead.size(); n++) {
-            String currentLine = messageHead.get(n);
-
-            // determine our key/value pair for this header string
-            StringBuilder headerName = new StringBuilder();
-            StringBuilder headerValue = new StringBuilder();
-
-            // iterate over each character in the string
-            char[] currentLineChars = currentLine.toCharArray();
-            boolean passedSeparator = false;
-            int headerCharN;
-            for (headerCharN = 0; headerCharN < currentLineChars.length; headerCharN++) {
-                // if this is the first colon
-                if (currentLineChars[headerCharN] == ':' && !passedSeparator) {
-                    passedSeparator = true;
-                    headerCharN += 1;
+        for (int n = 1; n < messageHead.size(); n++) {
+            String line = messageHead.get(n);
+            if (line.charAt(0) == ' ' || line.charAt(0) == '\t') {
+                throw new Rejected(HttpStatus.BAD_REQUEST, "Obsolete line folding is not accepted");
+            }
+            int colon = line.indexOf(':');
+            if (colon <= 0) throw new Rejected(HttpStatus.BAD_REQUEST, "Malformed header");
+            String name = line.substring(0, colon);
+            if (!TOKEN.matcher(name).matches()) throw new Rejected(HttpStatus.BAD_REQUEST, "Malformed header name");
+            String key = name.toLowerCase(Locale.ROOT);
+            String value = line.substring(colon + 1).replaceAll("^[ \t]+|[ \t]+$", "");
+            String previous = headers.get(key);
+            if (previous != null) {
+                if (key.equals("content-length")) {
+                    if (!previous.equals(value)) throw new Rejected(HttpStatus.BAD_REQUEST, "Conflicting Content-Length headers");
                     continue;
                 }
-
-                // if we're not past the first colon, this must be the header name
-                if (!passedSeparator) {
-                    headerName.append(currentLineChars[headerCharN]);
-                } else {
-                    headerValue.append(currentLineChars[headerCharN]);
-                }
+                value = previous + ", " + value;
             }
-
-            if (headerName.isEmpty()) {
-                continue;
-            }
-
-            headers.put(headerName.toString(), headerValue.toString());
+            headers.put(key, value);
+        }
+        if (headers.containsKey("transfer-encoding")) {
+            throw new Rejected(HttpStatus.NOT_IMPLEMENTED, "Transfer-Encoding is not supported");
         }
         return headers;
     }
 
     /**
-     * Parse the HTTP Content (after the content separator).
-     * 
-     * @param contentLength  Int value of the Content-Length header
-     * @param bufferedReader Buffered Reader from the socket
-     * @return String containing the content
-     * @throws IOException
+     * Read exactly the declared body. Writes must declare their length, and an over-size declaration is refused before
+     * any body byte is read.
      */
-    private static String parseContent(int contentLength, BufferedReader bufferedReader) throws IOException {
-        char[] content = new char[contentLength];
-        bufferedReader.read(content, 0, contentLength);
-        return new String(content);
+    private String readContent(InputStream in) throws IOException, Rejected {
+        String declared = headers.get("content-length");
+        if (declared == null) {
+            if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
+                throw new Rejected(HttpStatus.LENGTH_REQUIRED, "Content-Length is required");
+            }
+            return null;
+        }
+        if (!LENGTH.matcher(declared).matches()) throw new Rejected(HttpStatus.BAD_REQUEST, "Invalid Content-Length");
+        long length = Long.parseLong(declared);
+        if (length > MAX_BODY_BYTES) throw new Rejected(HttpStatus.PAYLOAD_TOO_LARGE, "The request body is too large");
+        if (length == 0) return null;
+        byte[] bytes = in.readNBytes((int) length);
+        if (bytes.length < length) throw new EOFException("Connection closed before the end of the body");
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException invalid) {
+            throw new Rejected(HttpStatus.BAD_REQUEST, "The request body is not valid UTF-8");
+        }
     }
 }

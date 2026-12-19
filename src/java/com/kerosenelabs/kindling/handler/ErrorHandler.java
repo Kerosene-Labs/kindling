@@ -25,14 +25,16 @@ public interface ErrorHandler {
     }
 
     /**
-     * The client sent something that could not be parsed. No {@link RequestHandler} was called.
-     * The default is a plain 400.
+     * The client sent something that could not be parsed or was refused before dispatch, such as an unsupported method,
+     * a missing Content-Length or an oversized body. No {@link RequestHandler} was called. The error is a
+     * {@link HttpRequest.Rejected} carrying the status to send. The default sends that status with its description.
      *
      * @param error the parsing failure
      * @return the response to send, or null to close the connection without one
      */
     default HttpResponse onMalformedRequest(Exception error) {
-        return new HttpResponse.Builder().status(HttpStatus.BAD_REQUEST).content("Bad Request").build();
+        HttpStatus status = error instanceof HttpRequest.Rejected rejected ? rejected.status() : HttpStatus.BAD_REQUEST;
+        return new HttpResponse.Builder().status(status).content(status.getDescription()).build();
     }
 
     /**

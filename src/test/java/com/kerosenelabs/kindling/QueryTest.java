@@ -3,8 +3,9 @@ package com.kerosenelabs.kindling;
 import com.kerosenelabs.kindling.exception.KindlingException;
 import org.junit.jupiter.api.Test;
 
-import java.io.BufferedReader;
-import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+
+import java.io.ByteArrayInputStream;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +39,7 @@ class QueryTest {
     }
 
     private HttpRequest get(String target) throws KindlingException {
-        return new HttpRequest(new BufferedReader(new StringReader("GET " + target + " HTTP/1.1\r\nHost: localhost\r\n\r\n")));
+        return new HttpRequest(new ByteArrayInputStream(
+                ("GET " + target + " HTTP/1.1\r\nHost: localhost\r\n\r\n").getBytes(StandardCharsets.US_ASCII)));
     }
 }
